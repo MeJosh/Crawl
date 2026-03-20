@@ -1,0 +1,15 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`MapGenerator > determinism > produces a consistent layout for a known seed (regression snapshot) 1`] = `
+{
+  "entrance": {
+    "x": 5,
+    "y": 24,
+  },
+  "exit": {
+    "x": 14,
+    "y": 23,
+  },
+  "tileCount": 499,
+}
+`;
