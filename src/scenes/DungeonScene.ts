@@ -6,6 +6,9 @@ import { TILE_COLORS } from '@/world/TileTypes';
 import { Adventurer, AdventurerState } from '@/agents/Adventurer';
 import { Pathfinder } from '@/agents/Pathfinder';
 import { DebugOverlay } from './DebugOverlay';
+import { DarknessLayer } from './DarknessLayer';
+import { DEPTH } from './depths';
+import { TORCH_RADIUS_TILES } from '@/config';
 
 export const TILE_SIZE = 16;
 
@@ -17,6 +20,7 @@ export class DungeonScene extends Phaser.Scene {
   private treasureVisuals = new Map<number, Phaser.GameObjects.Rectangle>();
   private goldText!: Phaser.GameObjects.Text;
   private debugOverlay!: DebugOverlay;
+  private darknessLayer!: DarknessLayer;
 
   constructor() {
     super({ key: 'DungeonScene' });
@@ -53,12 +57,15 @@ export class DungeonScene extends Phaser.Scene {
         wp.y * TILE_SIZE + TILE_SIZE / 2,
         7, 7,
         0xffa500,
-      ).setAngle(45);
+      ).setAngle(45).setDepth(DEPTH.OBJECTS);
       this.treasureVisuals.set(wp.id, rect);
     }
 
     // Debug overlays (O = waypoint graph, L = room bounds)
     this.debugOverlay = new DebugOverlay(this, this.waypointGraph, this.navGraph, generatedMap.rooms, TILE_SIZE);
+
+    // Darkness / torch layer (K to toggle)
+    this.darknessLayer = new DarknessLayer(this, mapPixelWidth, mapPixelHeight);
 
     // Camera
     this.cameras.main.setBounds(0, 0, mapPixelWidth, mapPixelHeight);
@@ -66,11 +73,13 @@ export class DungeonScene extends Phaser.Scene {
     // HUD
     this.add
       .text(8, 8, `Seed: ${seed}`, { fontSize: '10px', color: '#aaaaaa', fontFamily: 'monospace' })
-      .setScrollFactor(0);
+      .setScrollFactor(0)
+      .setDepth(DEPTH.UI);
 
     this.goldText = this.add
       .text(8, 20, 'Gold: 0', { fontSize: '10px', color: '#ffd700', fontFamily: 'monospace' })
-      .setScrollFactor(0);
+      .setScrollFactor(0)
+      .setDepth(DEPTH.UI);
 
     // Adventurer
     this.adventurer = new Adventurer(this.waypointGraph, this.navGraph, { speed: 8 });
@@ -90,12 +99,12 @@ export class DungeonScene extends Phaser.Scene {
       TILE_SIZE - 2,
       TILE_SIZE - 2,
       0xffff00,
-    );
+    ).setDepth(DEPTH.OBJECTS);
 
     this.cameras.main.startFollow(this.adventurerRect, true, 0.1, 0.1);
   }
 
-  update(_time: number, delta: number): void {
+  update(time: number, delta: number): void {
     this.goldText.setText(`Gold: ${this.adventurer.goldCollected}`);
 
     if (this.adventurer.state !== AdventurerState.Done) {
@@ -108,5 +117,8 @@ export class DungeonScene extends Phaser.Scene {
     }
 
     this.debugOverlay.update(this.adventurer);
+
+    this.darknessLayer.setLight('player', this.adventurerRect.x, this.adventurerRect.y, TORCH_RADIUS_TILES * TILE_SIZE);
+    this.darknessLayer.update(time);
   }
 }

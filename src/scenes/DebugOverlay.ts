@@ -3,6 +3,7 @@ import type { NavGraph } from '@/world/NavGraph';
 import type { WaypointGraph } from '@/world/WaypointGraph';
 import type { Room } from '@/world/MapGenerator';
 import type { Adventurer } from '@/agents/Adventurer';
+import { DEPTH } from './depths';
 
 /** Set to false to completely disable all debug overlays. */
 export const DEBUG_OVERLAY_ENABLED = true;
@@ -47,15 +48,15 @@ export class DebugOverlay {
     if (!DEBUG_OVERLAY_ENABLED) return;
 
     // Waypoint graph overlay — toggled with O
-    this.overlayGraphics = scene.add.graphics();
+    this.overlayGraphics = scene.add.graphics().setDepth(DEPTH.DEBUG);
     this.drawStaticOverlay(scene);
     this.overlayGraphics.setVisible(false);
 
-    this.highlightGraphics = scene.add.graphics();
+    this.highlightGraphics = scene.add.graphics().setDepth(DEPTH.DEBUG);
     this.highlightGraphics.setVisible(false);
 
     // Room bounds overlay — toggled with L
-    this.roomOverlayGraphics = scene.add.graphics();
+    this.roomOverlayGraphics = scene.add.graphics().setDepth(DEPTH.DEBUG);
     this.drawRoomOverlay(scene, rooms);
     this.roomOverlayGraphics.setVisible(false);
 
@@ -126,7 +127,7 @@ export class DebugOverlay {
         (room.y + room.height) * this.tileSize - 10,
         letter,
         { fontSize: '9px', color: `#${color.toString(16).padStart(6, '0')}`, fontFamily: 'monospace' },
-      ).setOrigin(1, 0).setVisible(false);
+      ).setOrigin(1, 0).setDepth(DEPTH.DEBUG).setVisible(false);
       this.roomOverlayLabels.push(label);
     });
   }
@@ -201,7 +202,7 @@ export class DebugOverlay {
         node.y * this.tileSize + 1,
         nodeLabels.get(node.id) ?? String(node.id),
         { fontSize: '8px', color: '#ffffff', fontFamily: 'monospace' },
-      ).setVisible(false);
+      ).setDepth(DEPTH.DEBUG).setVisible(false);
       this.overlayLabels.push(label);
     }
   }

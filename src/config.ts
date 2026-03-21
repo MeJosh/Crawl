@@ -34,3 +34,27 @@ export const TREASURE_MIN_VALUE = 10;
 
 /** Maximum gold value of a single treasure pile. */
 export const TREASURE_MAX_VALUE = 50;
+
+// ── Torch lighting ────────────────────────────────────────────────────────────
+
+/** Radius of the torch light in tiles (hard inner edge, before feather). */
+export const TORCH_RADIUS_TILES = 6;
+
+/**
+ * Width of the soft feather ring around the torch, in tiles.
+ * The light fades from full brightness at TORCH_RADIUS_TILES to black
+ * at TORCH_RADIUS_TILES + TORCH_FEATHER_TILES.
+ */
+export const TORCH_FEATHER_TILES = 3;
+
+/** Alpha of the darkness overlay (0 = transparent, 1 = pitch black). */
+export const TORCH_DARKNESS_ALPHA = 0.85;
+
+/** How fast the torch flickers (radians per millisecond). */
+export const TORCH_FLICKER_SPEED = 0.0025;
+
+/** Max flicker amplitude as a fraction of the radius (0 = no flicker). */
+export const TORCH_FLICKER_AMPLITUDE = 0.04;
+
+/** Max random jitter added per frame on top of the sine flicker. */
+export const TORCH_FLICKER_NOISE = 0.015;
