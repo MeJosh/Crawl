@@ -1,5 +1,11 @@
 import { RNG } from '@/utils/rng';
 import { TileType } from './TileTypes';
+import {
+  TREASURE_MIN_PER_ROOM,
+  TREASURE_MAX_PER_ROOM,
+  TREASURE_MIN_VALUE,
+  TREASURE_MAX_VALUE,
+} from '@/config';
 
 export interface MapConfig {
   width: number;   // tiles
@@ -30,6 +36,13 @@ interface BSPNode {
   room?: Room;
 }
 
+export interface TreasurePile {
+  x: number;
+  y: number;
+  value: number;
+  roomIdx: number; // index into GeneratedMap.rooms (post-shuffle)
+}
+
 export interface GeneratedMap {
   grid: TileType[][];
   entrance: { x: number; y: number };
@@ -38,6 +51,7 @@ export interface GeneratedMap {
   exitRoomIdx: number;
   rooms: Room[];
   roomConnections: [number, number][]; // pairs of room indices connected by corridors
+  treasurePiles: TreasurePile[];
   width: number;
   height: number;
 }
@@ -93,7 +107,11 @@ export class MapGenerator {
     const entranceRoomIdx = rooms.indexOf(entranceRoom);
     const exitRoomIdx = rooms.indexOf(exitRoom);
 
-    return { grid, entrance, exit, entranceRoomIdx, exitRoomIdx, rooms, roomConnections, width, height };
+    // Generate treasure after entrance/exit tiles are set so their tiles are excluded
+    // by TileType check (they are no longer TileType.Floor).
+    const treasurePiles = this.generateTreasure(rooms, grid);
+
+    return { grid, entrance, exit, entranceRoomIdx, exitRoomIdx, rooms, roomConnections, treasurePiles, width, height };
   }
 
   private buildBSP(node: BSPNode): BSPNode {
@@ -261,5 +279,49 @@ export class MapGenerator {
       const j = this.rng.nextInt(0, i);
       [arr[i], arr[j]] = [arr[j], arr[i]];
     }
+  }
+
+  /**
+   * Places 1–3 treasure piles per room on random floor tiles (seeded).
+   * The room-center tile is excluded to avoid overlapping with the waypoint node.
+   * Entrance and exit tiles are already TileType.Entrance/Exit at call time, so
+   * the `=== TileType.Floor` guard naturally excludes them.
+   */
+  private generateTreasure(rooms: Room[], grid: TileType[][]): TreasurePile[] {
+    const piles: TreasurePile[] = [];
+
+    rooms.forEach((room, roomIdx) => {
+      const centerX = Math.floor(room.x + room.width / 2);
+      const centerY = Math.floor(room.y + room.height / 2);
+
+      // Collect eligible floor tiles within this room, excluding the center
+      const eligible: { x: number; y: number }[] = [];
+      for (let y = room.y; y < room.y + room.height; y++) {
+        for (let x = room.x; x < room.x + room.width; x++) {
+          if (grid[y][x] === TileType.Floor && !(x === centerX && y === centerY)) {
+            eligible.push({ x, y });
+          }
+        }
+      }
+      if (eligible.length === 0) return;
+
+      const count = Math.min(
+        this.rng.nextInt(TREASURE_MIN_PER_ROOM, TREASURE_MAX_PER_ROOM),
+        eligible.length,
+      );
+
+      // Partial Fisher-Yates to pick `count` tiles without replacement
+      for (let i = 0; i < count; i++) {
+        const j = this.rng.nextInt(i, eligible.length - 1);
+        [eligible[i], eligible[j]] = [eligible[j], eligible[i]];
+      }
+
+      for (let i = 0; i < count; i++) {
+        const value = this.rng.nextInt(TREASURE_MIN_VALUE, TREASURE_MAX_VALUE);
+        piles.push({ x: eligible[i].x, y: eligible[i].y, value, roomIdx });
+      }
+    });
+
+    return piles;
   }
 }

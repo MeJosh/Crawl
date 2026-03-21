@@ -1,4 +1,4 @@
-import type { GeneratedMap, Room } from './MapGenerator';
+import type { GeneratedMap, Room, TreasurePile } from './MapGenerator';
 import type { NavGraph } from './NavGraph';
 import type { Pathfinder } from '../agents/Pathfinder';
 
@@ -6,7 +6,9 @@ export interface Waypoint {
   id: number;
   x: number; // tile coords
   y: number;
-  type: 'entrance' | 'exit' | 'room' | 'doorway';
+  type: 'entrance' | 'exit' | 'room' | 'doorway' | 'treasure';
+  value: number;     // scoring value; 0 for non-treasure nodes
+  parentId?: number; // for treasure nodes: the room-center waypoint ID
 }
 
 export interface WaypointEdge {
@@ -71,7 +73,7 @@ export class WaypointGraph {
       let type: Waypoint['type'] = 'room';
       if (idx === map.entranceRoomIdx) type = 'entrance';
       else if (idx === map.exitRoomIdx) type = 'exit';
-      this.nodes.set(idx, { id: idx, x, y, type });
+      this.nodes.set(idx, { id: idx, x, y, type, value: 0 });
       this.edgeMap.set(idx, []);
     });
 
@@ -82,6 +84,15 @@ export class WaypointGraph {
     for (const [fromIdx, toIdx] of map.roomConnections) {
       this.addRoomConnection(fromIdx, toIdx, map.rooms, navGraph, pathfinder);
     }
+
+    // Treasure nodes — initially connected only to their room center
+    for (const pile of map.treasurePiles) {
+      this.addTreasureNode(pile, navGraph, pathfinder);
+    }
+
+    // Cross-connect all nodes inside each room so treasures talk directly to
+    // each other and to each doorway — no forced room-center detour.
+    this.connectRoomInternals(navGraph, pathfinder);
   }
 
   private addRoomConnection(
@@ -134,7 +145,7 @@ export class WaypointGraph {
     if (this.tileIdToDoorwayId.has(tileId)) return this.tileIdToDoorwayId.get(tileId)!;
     const { x, y } = navGraph.fromId(tileId);
     const id = this.nextId++;
-    this.nodes.set(id, { id, x, y, type: 'doorway' });
+    this.nodes.set(id, { id, x, y, type: 'doorway', value: 0 });
     this.edgeMap.set(id, []);
     this.tileIdToDoorwayId.set(tileId, id);
     return id;
@@ -182,6 +193,111 @@ export class WaypointGraph {
       if (wp.type === 'exit') return id;
     }
     return this.nodes.size - 1;
+  }
+
+  /**
+   * Adds a treasure waypoint connected bidirectionally to its room center.
+   * Skipped if A* cannot find a path of ≥ 2 tiles from the room center to the pile.
+   */
+  private addTreasureNode(pile: TreasurePile, navGraph: NavGraph, pathfinder: Pathfinder): void {
+    const treasureTile = navGraph.nodeAt(pile.x, pile.y);
+    if (treasureTile === null) return;
+
+    const roomCenterWp = this.nodes.get(pile.roomIdx);
+    if (!roomCenterWp) return;
+    const centerTile = navGraph.nodeAt(roomCenterWp.x, roomCenterWp.y);
+    if (centerTile === null) return;
+
+    const path = pathfinder.findPath(navGraph, centerTile, treasureTile);
+    if (!path || path.length < 2) return;
+
+    const id = this.nextId++;
+    this.nodes.set(id, { id, x: pile.x, y: pile.y, type: 'treasure', value: pile.value, parentId: pile.roomIdx });
+    this.edgeMap.set(id, []);
+    this.addBidirectionalEdge(pile.roomIdx, id, path);
+  }
+
+  /**
+   * For each room, adds direct edges between every pair of intra-room nodes
+   * (treasure↔treasure and treasure↔doorway).  This allows the adventurer to
+   * sweep all treasure in a room and exit without doubling back to the room center.
+   */
+  private connectRoomInternals(navGraph: NavGraph, pathfinder: Pathfinder): void {
+    // Group treasure node IDs by their parent room index
+    const treasuresByRoom = new Map<number, number[]>();
+    for (const [id, wp] of this.nodes) {
+      if (wp.type === 'treasure' && wp.parentId !== undefined) {
+        const list = treasuresByRoom.get(wp.parentId) ?? [];
+        list.push(id);
+        treasuresByRoom.set(wp.parentId, list);
+      }
+    }
+
+    for (const [roomIdx, treasureIds] of treasuresByRoom) {
+      // Doorways that are direct neighbours of this room's center node
+      const doorwayIds = this.getEdges(roomIdx)
+        .map(e => e.toId)
+        .filter(id => this.nodes.get(id)?.type === 'doorway');
+
+      // All intra-room node IDs: treasures + doorways
+      const intraIds = [...treasureIds, ...doorwayIds];
+
+      // Connect every (treasure, other intra-room node) pair bidirectionally
+      for (let i = 0; i < treasureIds.length; i++) {
+        for (let j = i + 1; j < intraIds.length; j++) {
+          const wpA = this.nodes.get(treasureIds[i])!;
+          const wpB = this.nodes.get(intraIds[j])!;
+          const tileA = navGraph.nodeAt(wpA.x, wpA.y);
+          const tileB = navGraph.nodeAt(wpB.x, wpB.y);
+          if (tileA === null || tileB === null) continue;
+          const path = pathfinder.findPath(navGraph, tileA, tileB);
+          if (path && path.length >= 2) {
+            this.addBidirectionalEdge(treasureIds[i], intraIds[j], path);
+          }
+        }
+      }
+    }
+  }
+
+  /**
+   * Zeros a treasure node's value so it is no longer scored as a navigation target.
+   * The node remains in the graph (keeps currentWaypointId valid after collection).
+   */
+  markCollected(id: number): void {
+    const wp = this.nodes.get(id);
+    if (wp) wp.value = 0;
+  }
+
+  /**
+   * Dijkstra from `fromId` to all reachable nodes; returns a map of id → cost.
+   * Used by Adventurer to score every candidate target in one pass.
+   */
+  getDistances(fromId: number): Map<number, number> {
+    const dist = new Map<number, number>();
+    const unvisited = new Set<number>(this.nodes.keys());
+
+    for (const id of this.nodes.keys()) dist.set(id, Infinity);
+    dist.set(fromId, 0);
+
+    while (unvisited.size > 0) {
+      let current = -1;
+      let minDist = Infinity;
+      for (const id of unvisited) {
+        const d = dist.get(id) ?? Infinity;
+        if (d < minDist) { minDist = d; current = id; }
+      }
+      if (current === -1 || minDist === Infinity) break;
+      unvisited.delete(current);
+
+      for (const edge of this.getEdges(current)) {
+        if (!unvisited.has(edge.toId)) continue;
+        const alt = (dist.get(current) ?? Infinity) + edge.cost;
+        if (alt < (dist.get(edge.toId) ?? Infinity)) {
+          dist.set(edge.toId, alt);
+        }
+      }
+    }
+    return dist;
   }
 
   /** Dijkstra over waypoints; returns array of waypoint ids or null. */

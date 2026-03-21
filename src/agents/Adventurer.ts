@@ -1,5 +1,6 @@
 import type { NavGraph } from '@/world/NavGraph';
-import type { WaypointGraph } from '@/world/WaypointGraph';
+import type { WaypointGraph, Waypoint } from '@/world/WaypointGraph';
+import { WAYPOINT_VALUES, DISTANCE_PENALTY, MIN_SCORE_DISTANCE } from '@/config';
 
 export enum AdventurerState {
   Idle        = 'IDLE',
@@ -25,6 +26,8 @@ export class Adventurer {
   private readonly waypointGraph: WaypointGraph;
   private readonly navGraph: NavGraph;
   readonly stats: AdventurerStats;
+  private _goldCollected = 0;
+  onTreasureCollected?: (waypointId: number, value: number) => void;
 
   constructor(
     waypointGraph: WaypointGraph,
@@ -46,6 +49,7 @@ export class Adventurer {
   get state(): AdventurerState { return this._state; }
   get waypointId(): number { return this.currentWaypointId; }
   get tileId(): number { return this.currentTileId; }
+  get goldCollected(): number { return this._goldCollected; }
 
   /** The final destination waypoint of the current plan, or null if idle/done. */
   get targetWaypointId(): number | null {
@@ -92,7 +96,7 @@ export class Adventurer {
   }
 
   private computeNextPath(): void {
-    const target = this.findNearestUnvisitedWaypoint();
+    const target = this.findBestNextWaypoint();
 
     if (target !== null) {
       const wpPath = this.waypointGraph.findPath(this.currentWaypointId, target);
@@ -154,6 +158,11 @@ export class Adventurer {
         this.currentWaypointId = this.waypointPath.shift()!;
         this.visitedWaypoints.add(this.currentWaypointId);
 
+        const arrivedWp = this.waypointGraph.getNode(this.currentWaypointId);
+        if (arrivedWp?.type === 'treasure') {
+          this.collectTreasure(this.currentWaypointId, arrivedWp);
+        }
+
         if (this.waypointPath.length > 0) {
           // More waypoints remain — load the next tile leg
           this.loadNextTileLeg();
@@ -173,26 +182,37 @@ export class Adventurer {
   }
 
   /**
-   * BFS over waypoint graph; returns the nearest unvisited room-type waypoint
-   * (entrance / exit / room). Doorways are traversed but never returned as
-   * targets — they are visited as side-effects of room-to-room travel.
+   * Scores every unvisited, non-zero-value waypoint by value / (distance * DISTANCE_PENALTY)
+   * and returns the id of the highest-scoring candidate, or null if none remain.
+   * Doorways and already-visited nodes are excluded.
    */
-  private findNearestUnvisitedWaypoint(): number | null {
-    const queue: number[] = [this.currentWaypointId];
-    const bfsSeen = new Set<number>([this.currentWaypointId]);
+  private findBestNextWaypoint(): number | null {
+    const distances = this.waypointGraph.getDistances(this.currentWaypointId);
+    let bestId: number | null = null;
+    let bestScore = -1;
 
-    while (queue.length > 0) {
-      const wpId = queue.shift()!;
-      const wp = this.waypointGraph.getNode(wpId);
-      const isRoom = wp && wp.type !== 'doorway';
-      if (isRoom && !this.visitedWaypoints.has(wpId)) return wpId;
-      for (const edge of this.waypointGraph.getEdges(wpId)) {
-        if (!bfsSeen.has(edge.toId)) {
-          bfsSeen.add(edge.toId);
-          queue.push(edge.toId);
-        }
+    for (const [id, dist] of distances) {
+      if (this.visitedWaypoints.has(id)) continue;
+      const wp = this.waypointGraph.getNode(id);
+      if (!wp || wp.type === 'doorway') continue;
+
+      const value = WAYPOINT_VALUES[wp.type] ?? 0;
+      if (value <= 0) continue;
+
+      const score = value / (Math.max(dist, MIN_SCORE_DISTANCE) * DISTANCE_PENALTY);
+      if (score > bestScore) {
+        bestScore = score;
+        bestId = id;
       }
     }
-    return null;
+    return bestId;
+  }
+
+  /** Collects a treasure waypoint: banks the gold, zeros the node, fires visual callback. */
+  private collectTreasure(waypointId: number, wp: Waypoint): void {
+    const gold = wp.value; // capture before marking collected
+    this.waypointGraph.markCollected(waypointId);
+    this._goldCollected += gold;
+    this.onTreasureCollected?.(waypointId, gold);
   }
 }

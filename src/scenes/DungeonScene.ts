@@ -25,6 +25,8 @@ export class DungeonScene extends Phaser.Scene {
   private highlightGraphics!: Phaser.GameObjects.Graphics;
   private overlayLabels: Phaser.GameObjects.Text[] = [];
   private overlayVisible = false;
+  private treasureVisuals = new Map<number, Phaser.GameObjects.Rectangle>();
+  private goldText!: Phaser.GameObjects.Text;
   private roomOverlayGraphics!: Phaser.GameObjects.Graphics;
   private roomOverlayLabels: Phaser.GameObjects.Text[] = [];
   private roomOverlayVisible = false;
@@ -57,6 +59,18 @@ export class DungeonScene extends Phaser.Scene {
     const pathfinder = new Pathfinder();
     this.waypointGraph = new WaypointGraph(generatedMap, this.navGraph, pathfinder);
 
+    // Treasure visuals — small orange diamonds, one per treasure waypoint
+    for (const wp of this.waypointGraph.getAllNodes()) {
+      if (wp.type !== 'treasure') continue;
+      const rect = this.add.rectangle(
+        wp.x * TILE_SIZE + TILE_SIZE / 2,
+        wp.y * TILE_SIZE + TILE_SIZE / 2,
+        7, 7,
+        0xffa500,
+      ).setAngle(45);
+      this.treasureVisuals.set(wp.id, rect);
+    }
+
     // Static overlay (edges + nodes) — toggled with O
     this.overlayGraphics = this.add.graphics();
     this.drawStaticOverlay();
@@ -83,8 +97,20 @@ export class DungeonScene extends Phaser.Scene {
       })
       .setScrollFactor(0);
 
+    this.goldText = this.add
+      .text(8, 20, 'Gold: 0', { fontSize: '10px', color: '#ffd700', fontFamily: 'monospace' })
+      .setScrollFactor(0);
+
     // Adventurer
     this.adventurer = new Adventurer(this.waypointGraph, this.navGraph, { speed: 8 });
+
+    this.adventurer.onTreasureCollected = (waypointId) => {
+      const visual = this.treasureVisuals.get(waypointId);
+      if (visual) {
+        visual.destroy();
+        this.treasureVisuals.delete(waypointId);
+      }
+    };
 
     const entranceWp = this.waypointGraph.getNode(this.waypointGraph.getEntranceId())!;
     this.adventurerRect = this.add.rectangle(
@@ -112,6 +138,8 @@ export class DungeonScene extends Phaser.Scene {
   }
 
   update(_time: number, delta: number): void {
+    this.goldText.setText(`Gold: ${this.adventurer.goldCollected}`);
+
     if (this.adventurer.state !== AdventurerState.Done) {
       this.adventurer.update(delta);
       const pos = this.adventurer.getVisualPosition();
