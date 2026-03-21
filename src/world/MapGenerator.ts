@@ -13,7 +13,7 @@ export const DEFAULT_MAP_CONFIG: MapConfig = {
   minSplitSize: 10,
 };
 
-interface Room {
+export interface Room {
   x: number;
   y: number;
   width: number;
@@ -34,6 +34,10 @@ export interface GeneratedMap {
   grid: TileType[][];
   entrance: { x: number; y: number };
   exit: { x: number; y: number };
+  entranceRoomIdx: number;
+  exitRoomIdx: number;
+  rooms: Room[];
+  roomConnections: [number, number][]; // pairs of room indices connected by corridors
   width: number;
   height: number;
 }
@@ -64,9 +68,12 @@ export class MapGenerator {
     // Connect rooms with corridors (bottom-up)
     this.connectRooms(root, grid);
 
-    // Collect leaf rooms and place entrance/exit
+    // Collect leaf rooms, shuffle, then record connections with post-shuffle indices.
+    // shuffleArray must run first — collectConnections uses rooms.indexOf() and the
+    // resulting indices must match the WaypointGraph node IDs (which are post-shuffle).
     const rooms = this.collectRooms(root);
     this.shuffleArray(rooms);
+    const roomConnections = this.collectConnections(root, rooms);
 
     const entranceRoom = rooms[0];
     const exitRoom = rooms[rooms.length - 1];
@@ -83,7 +90,10 @@ export class MapGenerator {
     grid[entrance.y][entrance.x] = TileType.Entrance;
     grid[exit.y][exit.x] = TileType.Exit;
 
-    return { grid, entrance, exit, width, height };
+    const entranceRoomIdx = rooms.indexOf(entranceRoom);
+    const exitRoomIdx = rooms.indexOf(exitRoom);
+
+    return { grid, entrance, exit, entranceRoomIdx, exitRoomIdx, rooms, roomConnections, width, height };
   }
 
   private buildBSP(node: BSPNode): BSPNode {
@@ -206,6 +216,36 @@ export class MapGenerator {
         grid[y][x] = TileType.Floor;
       }
     }
+  }
+
+  private getRepresentativeRoom(node: BSPNode): Room | null {
+    if (node.room) return node.room;
+    if (node.left) {
+      const r = this.getRepresentativeRoom(node.left);
+      if (r) return r;
+    }
+    if (node.right) {
+      const r = this.getRepresentativeRoom(node.right);
+      if (r) return r;
+    }
+    return null;
+  }
+
+  private collectConnections(node: BSPNode, rooms: Room[]): [number, number][] {
+    if (!node.left || !node.right) return [];
+    const connections: [number, number][] = [];
+    connections.push(...this.collectConnections(node.left, rooms));
+    connections.push(...this.collectConnections(node.right, rooms));
+    const leftRoom = this.getRepresentativeRoom(node.left);
+    const rightRoom = this.getRepresentativeRoom(node.right);
+    if (leftRoom && rightRoom) {
+      const leftIdx = rooms.indexOf(leftRoom);
+      const rightIdx = rooms.indexOf(rightRoom);
+      if (leftIdx !== -1 && rightIdx !== -1) {
+        connections.push([leftIdx, rightIdx]);
+      }
+    }
+    return connections;
   }
 
   private collectRooms(node: BSPNode): Room[] {
