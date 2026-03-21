@@ -67,15 +67,29 @@ Parameters exposed to the player (later phase):
 - `roomCount` — target number of rooms
 - `difficulty` — enemy density and strength (later phase)
 
-### 3.3 Navigation Graph
+### 3.3 Navigation Layers
 
-After tile generation the map is converted to a **navigation graph**:
+After tile generation the map is converted to **two stacked navigation graphs**:
 
-- Each walkable tile becomes a node.
-- Edges connect horizontally and vertically adjacent walkable tiles (4-directional; diagonal can be added later).
-- Edge weight = 1 (uniform cost, can be extended for terrain difficulty later).
+#### NavGraph (tile-level)
 
-This graph is what agents actually path over; Phaser renders the underlying tile map visually.
+- Each walkable tile becomes a node; ID = `y * width + x`.
+- Edges connect 4-directionally adjacent walkable tiles, weight = 1.
+- Used by A* (`Pathfinder`) for precise tile-by-tile path computation.
+- Not traversed directly at runtime — its paths are precomputed into `WaypointGraph` edges.
+
+#### WaypointGraph (room-level)
+
+A higher-level planning graph built on top of `NavGraph` at map load time:
+
+- **Room-center nodes** — one per BSP room, placed at the room's center tile. IDs equal the room's index in `GeneratedMap.rooms`.
+- **Doorway nodes** — placed at the last walkable tile inside a room along the path toward a connected room. Shared across corridors that exit through the same tile (deduplicated by tile ID).
+- **Topology per BSP corridor:** `roomCenter_A ↔ doorway_A ↔ doorway_B ↔ roomCenter_B`. Falls back to a direct `roomCenter_A ↔ roomCenter_B` edge when the two rooms are adjacent enough that no distinct doorway tiles exist.
+- **Each edge stores the full tile-level path** (sequence of NavGraph tile IDs, source → destination inclusive) so agents follow corridors exactly rather than cutting through walls.
+- **Edge cost** = tile path length − 1 (used for Dijkstra).
+- Agents use Dijkstra over `WaypointGraph` for high-level planning and then consume the stored tile paths for smooth movement.
+
+> **Bug note (fixed):** `MapGenerator.collectConnections` originally ran before `shuffleArray`, storing pre-shuffle room indices. After the fix, rooms are shuffled first so that `roomConnections` indices match the post-shuffle `rooms` array used by `WaypointGraph`.
 
 ---
 
@@ -93,17 +107,27 @@ Later phases will add `hp`, `attack`, `defense`, gear slots, and class abilities
 
 ### 4.2 Agent Behaviour (Prototype)
 
-The agent follows a simple finite state machine (FSM):
+The agent follows a finite state machine (FSM) operating at **two levels of granularity**:
 
 ```
-IDLE → PATHFINDING → MOVING → [LOOTING | FIGHTING] → PATHFINDING → ...
+IDLE → PATHFINDING → MOVING ↔ PATHFINDING (visit all rooms) → RETURNING → DONE
 ```
 
-1. **IDLE** — spawns at entrance, transitions immediately.
-2. **PATHFINDING** — runs A* to the nearest uncollected gold tile or (if none remain) to the exit.
-3. **MOVING** — steps along the computed path one tile at a time.
-4. **LOOTING** — picks up gold on current tile; transitions back to PATHFINDING.
-5. **RETURNING** — A* path to exit; upon arrival, run ends with loot banked.
+High-level planning (waypoint graph, Dijkstra):
+
+1. **IDLE** — spawns at entrance waypoint, adds it to the visited set, transitions immediately.
+2. **PATHFINDING** — BFS over `WaypointGraph` to find the nearest unvisited room-type waypoint (entrance / exit / room; doorways are skipped as targets). Runs Dijkstra to plan the full waypoint path. If all rooms are visited, plans a path to the exit and transitions to RETURNING.
+3. **MOVING** — follows waypoint path, loading each waypoint-to-waypoint tile-leg from the stored edge. Marks waypoints visited on arrival. Returns to PATHFINDING when the waypoint path is exhausted.
+4. **RETURNING** — same movement mechanism as MOVING; transitions to DONE on reaching the exit.
+5. **DONE** — terminal state; adventurer stops moving.
+
+Low-level movement (tile path, per-frame):
+
+- Each `WaypointEdge` stores the full tile-level path (precomputed A* over `NavGraph`).
+- `pathProgress` (0–1) is advanced each frame by `speed / 1000 × deltaMs`.
+- Visual position is linearly interpolated between the current tile and the next, giving smooth sub-tile movement.
+
+Future phases will insert **LOOTING** and **FIGHTING** states between MOVING ticks.
 
 ### 4.3 Determinism
 
@@ -152,7 +176,7 @@ A backend API may be added later; the save interface should be abstracted behind
 | Deployment | GitHub Pages (static) |
 | Linting | ESLint + Prettier |
 
-### 7.2 Project Structure (target)
+### 7.2 Project Structure (current)
 
 ```
 crawl/
@@ -160,26 +184,22 @@ crawl/
 ├── src/
 │   ├── main.ts         # Vite entry, Phaser game init
 │   ├── scenes/
-│   │   ├── BootScene.ts
-│   │   ├── DungeonScene.ts
-│   │   └── UIScene.ts
+│   │   └── DungeonScene.ts     # Map render, adventurer rect, debug overlays
 │   ├── world/
-│   │   ├── MapGenerator.ts     # Tile map generation (seeded)
-│   │   ├── NavGraph.ts         # Tile map → navigation graph
+│   │   ├── MapGenerator.ts     # BSP tile map generation (seeded)
+│   │   ├── NavGraph.ts         # Tile map → tile-level adjacency graph
+│   │   ├── WaypointGraph.ts    # Room-level planning graph (centers + doorways)
 │   │   └── TileTypes.ts
 │   ├── agents/
-│   │   ├── Adventurer.ts       # Agent FSM
+│   │   ├── Adventurer.ts       # Two-level FSM (waypoint plan + tile movement)
 │   │   └── Pathfinder.ts       # A* over NavGraph
-│   ├── loot/
-│   │   └── GoldTile.ts
 │   ├── services/
 │   │   └── SaveService.ts      # LocalStorage abstraction
 │   └── utils/
-│       └── rng.ts              # Seeded PRNG
+│       └── rng.ts              # Seeded PRNG (Mulberry32)
 ├── tests/
 │   ├── world/
 │   ├── agents/
-│   ├── loot/
 │   └── services/
 ├── public/
 ├── index.html
@@ -190,9 +210,18 @@ crawl/
 
 ### 7.3 Rendering Notes
 
-- Phaser renders the tile map using a `Phaser.Tilemaps.Tilemap` built from the generated tile data (not loaded from a file).
-- Adventurers are Phaser `GameObjects` (initially colored rectangles; sprites later).
-- The NavGraph and FSM are pure TypeScript classes — no Phaser dependency — making them fully unit-testable.
+- Phaser renders the tile map as colored rectangles drawn via `Graphics.fillRect` (not a Tilemap asset).
+- Adventurers are `Phaser.GameObjects.Rectangle` (yellow); sprites are a future phase.
+- `NavGraph`, `WaypointGraph`, and the agent FSM are pure TypeScript classes with no Phaser dependency, making them fully unit-testable.
+
+### 7.4 Debug Overlays
+
+Two in-game overlays are available during development (toggled by keyboard):
+
+- **`O` — Waypoint graph:** edges as tile-path polylines (blue); nodes as colored circles (green = entrance, red = exit, orange = room, grey = doorway); node labels; active path segment highlighted in cyan.
+- **`L` — Room bounds:** semi-transparent colored rectangle per BSP room with the room letter in the bottom-right corner.
+
+Node label scheme: room-center nodes are `{Letter}0` (A0, B0, …); doorway nodes are `{Letter}{N}` where the letter matches the connected room-center and N increments per room.
 
 ---
 
@@ -231,22 +260,24 @@ crawl/
 
 ---
 
-### Phase 3 — Agent & Pathfinding
+### Phase 3 — Agent & Pathfinding ✓
 
-**Goal:** An adventurer spawns at the entrance, navigates the dungeon using A*, and exits.
+**Goal:** An adventurer spawns at the entrance, navigates every room via a two-level graph, and exits.
 
 **Deliverables:**
-- `Pathfinder` — A* implementation over `NavGraph`; returns `null` if no path exists
-- `Adventurer` FSM — states: `IDLE → PATHFINDING → MOVING → RETURNING → DONE`
-- Adventurer rendered as a moving game object in `DungeonScene`
-- Agent visits all reachable floor tiles before heading to exit (greedy nearest-first)
 
-**TDD targets:**
-- `Pathfinder` finds shortest path between two connected nodes
-- `Pathfinder` returns `null` for disconnected nodes
-- `Pathfinder` path length matches expected value for known map fixture
-- `Adventurer` FSM transitions correctly through states given mock nav events
-- Full traversal integration: agent reaches exit on a known seeded map
+- `Pathfinder` — A* over `NavGraph`; returns `null` if no path exists
+- `WaypointGraph` — room-center + doorway nodes; edges store full tile paths; Dijkstra for high-level planning
+- `Adventurer` FSM — IDLE → PATHFINDING → MOVING ↔ PATHFINDING → RETURNING → DONE; BFS finds nearest unvisited room; tile-level movement uses stored edge paths with sub-tile interpolation
+- Adventurer rendered as a smoothly moving yellow rectangle in `DungeonScene` with camera follow
+- Debug overlays: `O` toggles waypoint graph (node labels, active segment highlight), `L` toggles room bounds
+- Fixed `MapGenerator` bug: `shuffleArray` now runs before `collectConnections` so room indices are consistent
+
+**TDD targets (all passing):**
+
+- `Pathfinder` finds shortest path; returns `null` for disconnected nodes; consecutive path nodes are neighbors
+- `WaypointGraph` node count ≥ room count; doorway nodes exist; all nodes reachable from entrance; edges bidirectional; tile paths non-empty; cost = path length − 1
+- `Adventurer` starts IDLE at entrance; FSM transitions correctly; reaches DONE; ends at exit waypoint; visits all waypoints
 
 ---
 
